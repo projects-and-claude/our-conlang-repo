@@ -38,5 +38,6 @@ The skill and `CLAUDE.md` load automatically.
 - *"Is ⟨ɑxɦɑ⟩ valid?"*
 - *"Check these words: …"*
 - *"Coin a word for X and verify it."*
+- *"Generate 20 two-syllable native words."* (Claude uses the generator)
 
 Claude runs `verifier/verify WORD...` and reports native, foreign or invalid, with the reasons.

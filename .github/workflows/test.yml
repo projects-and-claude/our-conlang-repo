@@ -9,3 +9,4 @@ jobs:
       - run: make test
       - run: make check FILE=verifier/examples/valid.txt
       - run: "! make check FILE=verifier/examples/invalid.txt"
+      - run: make generate ARGS="--count 20 --seed 1"

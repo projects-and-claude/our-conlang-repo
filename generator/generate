@@ -1,0 +1,4 @@
+#!/bin/sh
+# Wrapper for generate.pl: run SWI-Prolog with a UTF-8 locale.
+case "${LANG:-}" in *UTF-8*|*utf8*) ;; *) export LANG=C.UTF-8 ;; esac
+exec swipl "$(dirname "$0")/generate.pl" "$@"
