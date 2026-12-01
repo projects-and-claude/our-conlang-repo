@@ -1,6 +1,6 @@
 # Conlang (working title)
 
-This repository holds two things:
+This repository holds three things:
 
 1. **The language documents**, in [`docs/`](docs/). Start with [`docs/spec.md`](docs/spec.md).
 2. **A verifier** written in SWI-Prolog, in [`verifier/`](verifier/). It classifies each word as **native**, **foreign** or **invalid**.
@@ -38,5 +38,5 @@ verifier/examples/                    sample word lists
 verifier/ARCHITECTURE.md              how the verifier works
 generator/                            native word generator (see generator/README.md)
 .claude/skills/                       teach Claude Code to use the verifier and generator
-USING_WITH_CLAUDE.md                  how to let Claude use the verifier
+USING_WITH_CLAUDE.md                  how to let Claude use the verifier and generator
 ```
