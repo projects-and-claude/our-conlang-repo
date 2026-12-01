@@ -1,0 +1,6 @@
+#!/bin/sh
+# Wrapper for verify.pl: SWI-Prolog needs a UTF-8 locale to read
+# non-ASCII words from the command line.
+export LANG="${LANG:-C.UTF-8}"
+case "$LANG" in *UTF-8*|*utf8*) ;; *) export LANG=C.UTF-8 ;; esac
+exec swipl "$(dirname "$0")/verify.pl" "$@"

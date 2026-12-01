@@ -7,4 +7,5 @@ jobs:
       - uses: actions/checkout@v4
       - run: sudo apt-get update && sudo apt-get install -y swi-prolog-nox
       - run: make test
-      - run: make verify FILE=verifier/examples/valid.txt
+      - run: make check FILE=verifier/examples/valid.txt
+      - run: "! make check FILE=verifier/examples/invalid.txt"

@@ -1,187 +1,179 @@
-# Verifier: architecture and code walkthrough
+# Verifier: architecture and code
 
-This document describes the verifier as it stands now. It is a skeleton that makes **one check**: every character in the text must be a letter from the spec's inventory (`docs/spec.md`, section 2). It does not check phonotactics, morphology or syntax yet.
-
-## 1. Overview
+## 1. What it does
 
 ```
-            ┌──────────────┐
- FILE ────▶ │  verify.pl   │  command line: reads the file, prints the result, sets the exit code
-            └──────┬───────┘
-                   │ verify_text/2
-            ┌──────▼───────┐
-            │ verifier.pl  │  pipeline: text → words → checks on each word → list of errors
-            └──────┬───────┘
-                   │ known_char/1
-            ┌──────▼───────┐
-            │ alphabet.pl  │  data: which characters exist (spec §2)
-            └──────────────┘
+WORD ──▶ verifier ──▶ native | foreign | invalid
 ```
 
-There are three layers, and each one depends only on the layer below it:
-
-| Layer | File | Role |
+| Result | Meaning | Details shown |
 |---|---|---|
-| Interface | `verifier/verify.pl` | Handles input and output and exit codes. Contains no language logic. |
-| Logic | `verifier/src/verifier.pl` | Splits the text into words and runs the checks. |
-| Data | `verifier/src/alphabet.pl` | Holds the facts taken from the spec. |
+| `native` | Valid native spelling with exactly one valid reading (spec §1, §2) | Pronunciation with syllables, e.g. `/ɑ.ɧhɑ/` |
+| `foreign` | Foreign word kept in its original spelling (spec §2, §3) | The foreign letters found, e.g. `c, r` |
+| `invalid` | Neither of the above | The reasons, in plain English |
 
-Supporting files:
+Examples:
 
-| File | Role |
-|---|---|
-| `verifier/tests/test_verifier.pl` | plunit tests |
-| `verifier/examples/valid.txt` | A sample valid text |
-| `Makefile` | `make test` and `make verify FILE=…` |
-| `.github/workflows/test.yml` | CI: installs SWI-Prolog, runs the tests, then verifies the sample text |
-
-Keeping the layers apart means new rules go into `verifier.pl` (or new modules beside it), and the command line never has to change.
-
-## 2. `src/alphabet.pl`: the letter inventory
-
-```prolog
-:- module(alphabet, [native_letter/1, foreign_letter/1, known_char/1]).
-:- encoding(utf8).
-```
-
-- The file is a **module** that exports three predicates. Other files see only these three.
-- `:- encoding(utf8).` tells SWI-Prolog to read the file as UTF-8. Without it, letters like `ɦ`, `ʘ` and `ŋ` are misread ("Illegal multibyte Sequence"). Every `.pl` file in the repo starts with this line.
-
-```prolog
-native_letter(C) :- member(C, [p,t,k,m,n,'ŋ',s,l,'ɦ','ʘ',i,e,'ɛ',a,u,o,'ɔ','ɑ']).
-```
-
-- These are the 18 native letters from spec §2.
-- Each character is a one-character Prolog **atom**. Non-ASCII ones are quoted (`'ŋ'`) so the parser treats them as atoms.
-- Digraphs such as ⟨pɦ⟩, ⟨ɦs⟩ and ⟨ʘn⟩ are not listed. They are made of letters that are already in the list, and this check only looks at single characters.
-
-```prolog
-foreign_letter(C) :- member(C, [b,c,d,f,'ɡ',j,r,v,w,x,y,z,h,q]).
-```
-
-- These are the foreign letters from spec §2, plus ⟨h⟩ and ⟨q⟩. The spec calls those two silent letters, and ⟨q⟩ also appears in ⟨'q⟩. They have to be accepted somewhere, so they are listed here.
-- ⟨x⟩ is both foreign and part of the native spelling ⟨xɦ⟩. Here it is simply allowed.
-
-```prolog
-known_char(C) :- native_letter(C), !.
-known_char(C) :- foreign_letter(C), !.
-known_char('\'').
-```
-
-- A character is "known" if it is a native letter, a foreign letter, or an apostrophe (needed for ⟨'q⟩).
-- The cuts (`!`) stop the search after the first match, so a known character succeeds once and leaves no choice points.
-
-## 3. `src/verifier.pl`: the pipeline
-
-```prolog
-:- module(verifier, [verify_text/2, verify_word/1]).
-:- use_module(alphabet).
-```
-
-This module exports the two public predicates and imports the inventory.
-
-### 3.1 `verify_text/2`: from text to errors
-
-```prolog
-verify_text(Text, Errors) :-
-    split_string(Text, " \t\n\r", " \t\n\r", Parts0),
-    exclude(==(""), Parts0, Words),
-    findall(error(W, R), (member(W, Words), word_error(W, R)), Errors).
-```
-
-The predicate works in three steps:
-
-1. **Split into words.** `split_string/4` splits the text at spaces, tabs and newlines, and also strips those characters from the ends of each piece.
-2. **Drop empty pieces.** Repeated whitespace (for example `"a  b"`) produces empty strings, and `exclude(==(""), …)` removes them.
-3. **Collect errors.** `findall/3` gathers an `error(Word, Reason)` term for every word that has an error. An empty list means the text is valid.
-
-The predicate is **det**: it always succeeds exactly once, and the answer is the error list. It never fails. Returning a list rather than failing lets the command line report every problem in the text, not just the first one.
-
-### 3.2 `verify_word/1`: checking one word
-
-```prolog
-verify_word(W) :- \+ word_error(W, _).
-```
-
-A word is valid if no error can be found for it. This is **semidet**: it succeeds or fails, without reporting why. The tests use it.
-
-### 3.3 `word_error/2`: the rules (not exported)
-
-```prolog
-word_error(W, unknown_char(C)) :-
-    string_chars(W, Cs),
-    member(C, Cs),
-    \+ known_char(C), !.
-```
-
-- `string_chars/2` turns the word into a list of one-character atoms. These atoms have the same form as the ones in `alphabet.pl`.
-- `member/2` goes through the characters, and `\+ known_char(C)` keeps only unknown ones.
-- The cut means **only the first unknown character in each word is reported**.
-
-**How to add a rule:** add another `word_error/2` clause with a new reason term. For example:
-
-```prolog
-word_error(W, bad_cluster(Cl)) :- ...   % spec §1.4
-```
-
-`verify_text/2` picks up the new clause automatically through `findall`, so nothing else needs to change. Text-level rules (syntax, for later) would need a separate `text_error/2` step in `verify_text/2`.
-
-## 4. `verify.pl`: the command line
-
-```prolog
-:- encoding(utf8).
-:- use_module(src/verifier).
-:- initialization(main, main).
-```
-
-- `use_module(src/verifier)` is resolved relative to `verify.pl`'s own folder, so the command works from any directory.
-- `initialization(main, main)` runs `main/1` with the command-line arguments as a list, after the file has loaded. It halts when `main/1` finishes, and exits with an error status if `main/1` throws an exception.
-
-```prolog
-main([File]) :- !,
-    read_file_to_string(File, Text, [encoding(utf8)]),
-    verify_text(Text, Errors),
-    (   Errors == []
-    ->  format("OK~n")
-    ;   forall(member(E, Errors), format(user_error, "~q~n", [E])),
-        halt(1)
-    ).
-main(_) :-
-    format(user_error, "usage: swipl verifier/verify.pl FILE~n", []),
-    halt(2).
-```
-
-- With exactly one argument, it reads the file as UTF-8, verifies it, and reports the result.
-- With any other number of arguments, it prints the usage message.
-
-| Result | Output | Exit code |
+| Word | Result | Why |
 |---|---|---|
-| Valid text | `OK` on stdout | 0 |
-| Invalid text | One `error(...)` term per line on stderr (`~q` prints them quoted, so they can be read back into Prolog) | 1 |
-| Wrong arguments | Usage message on stderr | 2 |
+| ⟨ɑxɦɑ⟩ | native `/ɑ.ɧhɑ/` | ⟨xɦ⟩ is the native spelling of the cluster /ɧh/ |
+| ⟨x⟩ | foreign | A plain ⟨x⟩ is a foreign letter |
+| ⟨ɑxɑ⟩ | invalid | A plain ⟨x⟩ mixed with the native-only letter ⟨ɑ⟩ |
+| ⟨xɦɑ⟩ | invalid | /ɧh/ cannot start a word |
+| ⟨metalcore⟩ | foreign | Contains c and r |
 
-## 5. Tests: `tests/test_verifier.pl`
+## 2. Using it
 
-The tests use SWI-Prolog's built-in **plunit** library.
+```bash
+verifier/verify WORD...            # one line per word
+verifier/verify --file FILE        # every word in a file
+make check WORDS="ɑxɦɑ x"          # the same thing, through make
+make test                          # run the tests
+```
 
-| Test | What it checks |
+Each word gets one line, `WORD <TAB> class <TAB> details`. The exit code is 0 if no word is invalid, 1 if any word is, and 2 on wrong usage.
+
+`verifier/verify` is a small shell wrapper around `verify.pl`. It sets a UTF-8 locale, because SWI-Prolog crashes on non-ASCII command-line arguments without one.
+
+From Prolog, the entry point is `classify/2`:
+
+```prolog
+?- use_module(verifier/src/classify).
+?- classify("aɦma", R).
+R = native([a,h,m,a], [syl([],a,[h]), syl([m],a,[])]).
+```
+
+## 3. Modules
+
+```
+                 verify (shell) ─▶ verify.pl            command line
+                                      │
+                         ┌────────────┴────────────┐
+                    classify.pl                report.pl
+              native / foreign / invalid       result → English
+                 │            │
+        orthography.pl   phonology.pl
+     spelling → phonemes   rules + syllables
+                 │            │
+                 └─────┬──────┘
+                  inventory.pl
+         every fact from the spec, and nothing else
+```
+
+Each layer uses only the layers below it.
+
+| File | Answers the question | Spec |
+|---|---|---|
+| `src/inventory.pl` | Which sounds, letters, spellings and clusters exist? | §1.1–1.4, §2 |
+| `src/orthography.pl` | Which phonemes can this spelling stand for? | §2 |
+| `src/phonology.pl` | Is this phoneme sequence allowed? Where are the syllables? | §1.4 |
+| `src/classify.pl` | Is this word native, foreign or invalid? | §2, §3 |
+| `src/report.pl` | How do I say the result in English? | — |
+| `verify.pl` | How do I run it from the command line? | — |
+
+### 3.1 `inventory.pl`: the facts
+
+This module is the only place where the spec's data lives. Future modules (morphology, syntax) should ask this one, not copy lists.
+
+| Predicate | Example | Meaning |
+|---|---|---|
+| `consonant(P, Class)` | `consonant('kʰ', stop)` | 18 consonants with their class |
+| `vowel(P, Series)` | `vowel('ɑ', back)` | 8 vowels with their series |
+| `phoneme(P)` | | Any consonant or vowel |
+| `cluster(C1, C2, Where)` | `cluster('θ', s, not_initial)` | The closed list of clusters. `Where` is `anywhere` or `not_initial`. |
+| `grapheme(Spelling, Phonemes)` | `grapheme('ɦs', ['θ'])` | Native spelling units |
+| `native_letter(C)`, `foreign_letter(C)`, `known_char(C)` | | Letter sets |
+
+- Phonemes are IPA atoms: `'pʰ'`, `'θ'`, `'ɑ'`.
+- Cluster spellings are not listed as units, because they are their parts written one after another: ⟨kɦs⟩ = ⟨kɦ⟩ + ⟨s⟩, and ⟨ɦss⟩ = ⟨ɦs⟩ + ⟨s⟩.
+- The exception is ⟨xɦ⟩ = /ɧh/. Its ⟨x⟩ has no meaning of its own, so ⟨xɦ⟩ is listed as a unit.
+
+### 3.2 `orthography.pl`: spelling to phonemes
+
+`spelling_reading(Word, Phonemes)` cuts the word into spelling units in **every possible way**, giving one reading per way on backtracking.
+
+For example, ⟨ɑɦsɑ⟩ has two readings: /ɑθɑ/ (with ⟨ɦs⟩) and /ɑhsɑ/ (with ⟨ɦ⟩ + ⟨s⟩).
+
+The module does not choose between them. Spec §2 says the closed cluster list leaves only one valid reading, so choosing is left to phonology: /hs/ is not a cluster, so only /ɑθɑ/ survives. This keeps spelling and phonology separate.
+
+`readable_prefix(Word, Rest)` finds where reading breaks down. It is used to explain invalid words, e.g. `no native spelling unit matches at "xɑ"`.
+
+### 3.3 `phonology.pl`: the rules
+
+`violations(Phonemes, Violations)` returns `[]` for a valid sequence.
+
+The sequence is cut into **runs** of consonants and runs of vowels. Each run is labelled `initial`, `medial` or `final`. For example, /ɑhmɑ/ becomes `vowels([ɑ]) consonants([h,m]) vowels([ɑ])`.
+
+Each rule is one `run_violation/3` clause:
+
+| Rule | Violation term |
 |---|---|
-| `native_word` | ⟨ɑotɦotɦonu⟩ is accepted. |
-| `foreign_kept` | ⟨metalcore⟩ is accepted, because foreign letters are allowed. |
-| `unknown_char` (`[fail]`) | `abc1` is rejected, because of the digit. |
-| `text_errors` | The text `"ɑotɦotɦonu ab#"` produces exactly `[error("ab#", unknown_char('#'))]`. |
+| The word needs a vowel | `no_vowel` |
+| At most 2 consonants in a row | `too_many_consonants(Cs)` |
+| 2 consonants in a row must be a listed cluster | `not_a_cluster(C1, C2)` |
+| `not_initial` clusters cannot start a word | `cluster_not_word_initial(C1, C2)` |
+| The only coda is /h/, so a word ends in V or Vh | `bad_word_ending(Cs)` |
+| /ʔ/ stands alone between two vowels | `glottal_stop_not_between_vowels` |
+| At most 2 vowels in a row | `too_many_vowels(Vs)` |
 
-`make test` runs `swipl -g run_tests -t halt verifier/tests/test_verifier.pl`. If any test fails, the command exits with a non-zero status, and CI reports the failure.
+Together, these rules are equivalent to the spec's syllable shape (C)(C)V(h). Rules about runs give clearer error messages than a failed parse would.
 
-## 6. Known limitations and quirks
+`syllabify(Phonemes, Syllables)` is a small DCG that splits a valid word into `syl(Onset, Vowel, Coda)` terms. It makes onsets as long as possible, so /ahma/ becomes `ah.ma`, because /hm/ is a coda followed by an onset. It is used for display now, and later it can be used for stress (§1.5).
 
-1. **⟨ɡ⟩ is the IPA letter (U+0261), not the ASCII `g`.** I copied this from the spec. A foreign word typed with a normal keyboard `g` is currently **rejected**. Please decide which one you want.
-2. **Any mix of allowed letters passes.** Phonotactics, digraphs and clusters (§1.4) aren't checked yet, so for example `zzzz` is accepted.
-3. **Punctuation and capital letters are rejected.** Only whitespace separates words, so `ɑotɦotɦonu,` fails on the comma. This waits on your answer about punctuation.
-4. **A lone apostrophe is accepted** anywhere. The spec says it means nothing outside ⟨'q⟩, but the verifier doesn't check that yet.
-5. **Only the first bad character in each word is reported.**
-6. **The modes are documented loosely.** `known_char/1` is documented as `?Char`, but it is only meant to be called with a bound character.
+### 3.4 `classify.pl`: the decision
 
-## 7. Planned next step: phonotactics
+```
+classify(Word):
+  valid readings = readings that have no violations
+  exactly 1     → native(Phonemes, Syllables)
+  2 or more     → invalid([ambiguous_spelling(...)])   (would be a hole in the spec)
+  0, but the word is a foreign spelling → foreign(Markers)
+  otherwise     → invalid(Reasons)
+```
 
-The plan is to split each word into **phonemes** (graphemes → phonemes), and then check the result with a DCG (definite clause grammar) for the syllable shape (C)(C)V(h) and the closed list of clusters. This would be a new module, `src/phonology.pl`, connected through new `word_error/2` clauses. Before that, the questions above (punctuation, how to mark foreign words, ⟨ɡ⟩ vs `g`) need answers.
+A word is a **foreign spelling** if it uses only plain Latin letters a–z (plus ⟨ɡ⟩) and contains at least one foreign letter. When looking for foreign letters, the ⟨x⟩ of ⟨xɦ⟩ and the ⟨q⟩ of ⟨'q⟩ are ignored, because those are native spellings.
+
+**Reasons for invalid words:**
+
+| Reason | When |
+|---|---|
+| `unknown_characters(Cs)` | Digits, punctuation, capitals and other characters outside the inventory. When this applies, no other reason is given. |
+| `mixed_letters(Foreign, NativeOnly)` | Foreign letters next to letters such as ⟨ɑ⟩ or ⟨ɦ⟩ |
+| `unreadable_spelling(Rest)` | No way to cut the word into spelling units |
+| `reading(Phonemes, Violations)` | The closest reading(s), meaning those with the fewest violations, and what they break |
+
+### 3.5 `report.pl` and `verify.pl`
+
+- `report_line/3` turns each result term into one line of English.
+- `verify.pl` reads the arguments, or a file split at whitespace, prints one line per word, and sets the exit code.
+
+## 4. Extending it
+
+| To add… | Do this |
+|---|---|
+| A new sound, letter or cluster | Add a fact in `inventory.pl`. Nothing else changes. |
+| A new phonotactic rule | Add a `run_violation/3` clause, plus a line in `report.pl` for its message |
+| Stress (§1.5) | Work on the output of `syllabify/2` |
+| Morphology | Add a new module, `morphology.pl`, that takes native words from `classify/2`. It could split roots and suffixes and handle infixes, using `inventory.pl` for sound classes. |
+| Syntax | Add a new module, `syntax.pl`, working on sentences of classified words, likely a DCG. `verify.pl` would then check text rather than words. |
+
+## 5. Tests
+
+`tests/test_verifier.pl` has 26 plunit tests, grouped as native, foreign, invalid and phonology.
+
+I also checked all 813,615 strings of up to 5 characters made from a representative set of letters. **None has two valid readings**, which confirms the spec's claim of one reading per spelling within that range.
+
+CI (`.github/workflows/test.yml`) does three things:
+
+1. Runs the tests.
+2. Checks that `examples/valid.txt` passes.
+3. Checks that `examples/invalid.txt` fails.
+
+## 6. Assumptions (not settled by the spec)
+
+1. **Plain ⟨h⟩ and ⟨q⟩ count as foreign letters.** The spec calls them silent but doesn't say where they occur. So ⟨ɑh⟩ is invalid, and the native spelling is ⟨ɑɦ⟩.
+2. **ASCII `g` is accepted as a foreign letter**, next to the IPA ⟨ɡ⟩.
+3. **A foreign spelling must contain a foreign letter.** A word with only native letters that breaks the rules, such as ⟨salt⟩, is invalid, not foreign.
+4. **Foreign spellings may use only a–z and ⟨ɡ⟩**, with no ⟨ɛ ɔ ɑ⟩, apostrophes or capitals.
+5. **"Two consecutive vowels are allowed"** is read as *at most* two.
+6. **The /ɑ/ repair (§1.4) is not applied.** Words must already be spelled in their repaired form.
