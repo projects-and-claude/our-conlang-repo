@@ -1,0 +1,9 @@
+# SWI-Prolog
+*.qlf
+*.sav
+.swipl-history
+# Editors / OS
+.vscode/
+.idea/
+*~
+.DS_Store
