@@ -14,6 +14,7 @@ verifier/src/alphabet.pl     letter inventory (spec §2)
 verifier/src/verifier.pl     verification pipeline
 verifier/tests/              plunit tests
 verifier/examples/           sample texts
+verifier/ARCHITECTURE.md     how the verifier works
 ```
 
 ## Using the verifier
